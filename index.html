@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Portrait Masked Map — Custom Map Print</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+<style>
+  :root { --canvas-w:600px; --canvas-h:800px; }
+
+  html,body{ height:100%; margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale; }
+  .app { display:flex; height:100vh; }
+
+  /* Sidebar */
+  .sidebar { width:260px; padding:12px; border-right:1px solid #ddd; background:#fff; box-sizing:border-box; overflow:auto; }
+  .sidebar h3{ margin:16px 0 6px; font-size:14px; }
+  .sidebar input, .sidebar select, .sidebar button { width:100%; padding:8px; margin-bottom:8px; font-size:13px; box-sizing:border-box; }
+
+  /* Canvas area */
+  .canvas-area { flex:1; display:flex; align-items:center; justify-content:center; background:#f0f0f0; position:relative; }
+  .canvas-container {
+    width:var(--canvas-w);
+    height:var(--canvas-h);
+    background:white;
+    position:relative;
+    overflow:visible;
+    box-shadow:0 6px 18px rgba(0,0,0,0.12);
+  }
+
+  .white-bg { position:absolute; inset:0; background:white; z-index:0; }
+
+  #map {
+    position:absolute;
+    inset:0;
+    z-index:1;
+    pointer-events:auto;
+    -webkit-mask-repeat:no-repeat;
+    -webkit-mask-position:center;
+    -webkit-mask-size:contain;
+    mask-repeat:no-repeat;
+    mask-position:center;
+    mask-size:contain;
+  }
+
+  .mask-overlay {
+    position:absolute;
+    inset:0;
+    width:100%;
+    height:100%;
+    z-index:500;
+    pointer-events:none;
+    display:block;
+  }
+
+  .letterbox {
+    position:absolute;
+    left:0;
+    right:0;
+    height:0;
+    background:white;
+    pointer-events:none;
+    z-index:600;
+  }
+  .letterbox.top { top:0; }
+  .letterbox.bottom { bottom:0; }
+
+  .zoom-controls {
+    position:absolute;
+    left: calc(50% - var(--canvas-w) / 2 - 64px);
+    top: calc(50% - var(--canvas-h) / 2 + 12px);
+    z-index: 800;
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    pointer-events:auto;
+  }
+  .zoom-controls button {
+    width:40px; height:36px; border-radius:6px; border:1px solid rgba(0,0,0,0.12);
+    background:#fff; cursor:pointer; font-size:18px;
+    box-shadow:0 2px 6px rgba(0,0,0,0.12);
+  }
+
+  .draggable { position:absolute; z-index:1000; user-select:none; -webkit-user-select:none; }
+
+  .marker { font-size:36px; line-height:1; display:inline-flex; align-items:center; justify-content:center; pointer-events:auto; cursor:move; }
+  .marker.heart { color:#e53935; }
+
+  .marker .delete-btn {
+    position:absolute; top:-10px; right:-10px; width:20px; height:20px; border-radius:50%;
+    background:#000; color:#fff; display:flex; align-items:center; justify-content:center; font-size:12px;
+    cursor:pointer; pointer-events:auto; opacity:0; transition:opacity .12s;
+  }
+  .marker:hover .delete-btn { opacity:1; }
+
+  .textbox-wrapper { position:absolute; z-index:1000; min-width:120px; min-height:28px; pointer-events:auto; }
+  .textbox {
+    display:block;
+    min-width:120px;
+    min-height:28px;
+    padding:2px 6px;
+    background:transparent;
+    border:none;
+    outline:none;
+    font-size:22px;
+    line-height:1.1;
+    resize:both;
+    overflow:auto;
+    box-sizing:border-box;
+    cursor:text;
+    white-space:pre-wrap;
+  }
+
+  .textbox-wrapper .delete-btn {
+    position:absolute; top:-12px; right:-12px; width:20px; height:20px; border-radius:50%;
+    background:#ff4b4b; color:#fff; display:flex; align-items:center; justify-content:center; font-size:12px;
+    cursor:pointer; pointer-events:auto; opacity:0; transition:opacity .12s;
+  }
+  .textbox-wrapper:hover .delete-btn { opacity:1; }
+
+  .cursive { font-family:"Great Vibes", cursive; font-size:28px; }
+  .verdana { font-family:Verdana, sans-serif; }
+
+  .textbox-wrapper .drag-handle {
+    position:absolute;
+    top:-12px;
+    left:-12px;
+    width:20px;
+    height:20px;
+    background:rgba(0,0,0,0.65);
+    color:#fff;
+    border-radius:4px;
+    font-size:12px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    cursor:grab;
+    opacity:0;
+    transition:opacity .12s;
+    user-select:none;
+    z-index:1010;
+  }
+  .textbox-wrapper:hover .drag-handle { opacity:1; }
+
+  @media (max-width:900px){
+    .canvas-container{ width:90vw; height:120vw; }
+    .zoom-controls { left: 8px; top: 8px; }
+  }
+</style>
+</head>
+
+<body>
+<div class="app">
+  <div class="sidebar">
+    <h3>Location</h3>
+    <input id="addressInput" placeholder="Address or City, State" />
+    <button id="goBtn">Go</button>
+
+    <h3>Map Theme</h3>
+    <select id="themeSelect">
+      <option value="color">Color (default)</option>
+      <option value="light">Light (minimal)</option>
+      <option value="dark">Dark</option>
+      <option value="stadia">Stadia Dark</option>
+    </select>
+
+    <h3>Border Shape</h3>
+    <select id="borderSelect">
+      <option value="heart">Heart</option>
+      <option value="circle">Circle</option>
+      <option value="square">Square</option>
+    </select>
+
+    <h3>Markers</h3>
+    <button id="addHeartMarker">❤ Heart Marker</button>
+    <button id="addPinMarker">📍 Pin Marker</button>
+    <button id="addStarMarker">⭐ Star Marker</button>
+
+    <h3>Text</h3>
+    <button id="addCursiveText">Add Cursive Text</button>
+    <button id="addVerdanaText">Add Verdana Text</button>
+
+    <h3>Export</h3>
+    <button class="exportBtn" data-size="4x6">Export 4×6</button>
+    <button class="exportBtn" data-size="5x7">Export 5×7</button>
+    <button class="exportBtn" data-size="8x10">Export 8×10</button>
+  </div>
+
+  <div class="canvas-area">
+    <div class="canvas-container" id="canvasContainer">
+      <div class="white-bg"></div>
+      <div id="map"></div>
+
+      <svg id="maskOverlay" class="mask-overlay" viewBox="0 0 100 100"></svg>
+
+      <div id="letterboxTop" class="letterbox top"></div>
+      <div id="letterboxBottom" class="letterbox bottom"></div>
+
+      <div class="zoom-controls" id="zoomControls">
+        <button id="zoomIn">+</button>
+        <button id="zoomOut">−</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<script>
+/* ---------------------------
+   Map init
+--------------------------- */
+let map;
+function initMap(){
+  map = L.map('map', {
+    center:[34.0522, -118.2437],
+    zoom:13,
+    zoomControl:false
+  });
+
+  window.colorTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { crossOrigin:true });
+  window.lightMinimal = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', { crossOrigin:true, subdomains:'abcd' });
+  window.darkTiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { crossOrigin:true, subdomains:'abcd' });
+  window.stadiaDark = L.tileLayer('https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}.png?api_key=12ed6bf6-1663-4481-8e2c-0c0a4a8a682e',{ crossOrigin: true });
+
+
+  window.colorTiles.addTo(map);
+}
+initMap();
+
+document.getElementById('zoomIn').addEventListener('click', ()=> map.zoomIn());
+document.getElementById('zoomOut').addEventListener('click', ()=> map.zoomOut());
+
+/* ---------------------------
+   Geocode
+--------------------------- */
+async function geocode(q){
+  const url = 'https://nominatim.openstreetmap.org/search?format=json&q=' + encodeURIComponent(q);
+  const res = await fetch(url);
+  const data = await res.json();
+  if(data && data.length) return { lat:+data[0].lat, lon:+data[0].lon };
+  return null;
+}
+document.getElementById('goBtn').addEventListener('click', async ()=>{
+  const q = document.getElementById('addressInput').value.trim();
+  if(!q) return;
+  const loc = await geocode(q);
+  if(loc) map.setView([loc.lat, loc.lon], 14);
+});
+
+/* ---------------------------
+   Static SVG shapes
+--------------------------- */
+const SHAPES = {
+  heart: `
+    <defs>
+      <mask id="shapeMask" maskUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="100" height="100" fill="white"/>
+        <path id="heartMaskShape"
+              d="M50 82
+                 C 20 62, 10 42, 10 30
+                 C 10 18, 20 10, 32 10
+                 C 42 10, 50 18, 50 22
+                 C 50 18, 58 10, 68 10
+                 C 80 10, 90 18, 90 30
+                 C 90 42, 80 62, 50 82 Z"
+              fill="black"/>
+      </mask>
+    </defs>
+    <rect x="0" y="0" width="100" height="100" fill="white" mask="url(#shapeMask)"/>
+  `,
+
+  circle: `
+    <defs>
+      <mask id="shapeMask" maskUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="100" height="100" fill="white"/>
+        <circle id="circleMaskShape" cx="50" cy="50" r="40" fill="black"/>
+      </mask>
+    </defs>
+    <rect x="0" y="0" width="100" height="100" fill="white" mask="url(#shapeMask)"/>
+  `,
+
+  square: `
+    <defs>
+      <mask id="shapeMask" maskUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="100" height="100" fill="white"/>
+        <rect id="squareMaskShape" x="10" y="10" width="80" height="80" fill="black"/>
+      </mask>
+    </defs>
+    <rect x="0" y="0" width="100" height="100" fill="white" mask="url(#shapeMask)"/>
+  `
+};
+
+/* ---------------------------
+   Apply shape
+--------------------------- */
+const mapEl = document.getElementById('map');
+const overlay = document.getElementById('maskOverlay');
+
+function setMaskShape(shape){
+  const svgMarkup = SHAPES[shape];
+
+  const cssMask = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>${svgMarkup}</svg>`;
+  const dataUrl = "url('data:image/svg+xml;utf8," + encodeURIComponent(cssMask) + "')";
+  mapEl.style.webkitMaskImage = dataUrl;
+  mapEl.style.maskImage = dataUrl;
+
+  overlay.innerHTML = svgMarkup;
+
+  if(shape === 'square'){
+    overlay.setAttribute('preserveAspectRatio','none');
+  } else {
+    overlay.setAttribute('preserveAspectRatio','xMidYMid meet');
+  }
+
+  requestAnimationFrame(updateLetterboxes);
+}
+
+document.getElementById('borderSelect').addEventListener('change', e=> setMaskShape(e.target.value));
+setMaskShape('heart');
+
+/* ---------------------------
+   Letterboxes
+--------------------------- */
+function updateLetterboxes(){
+  const rect = canvasContainer.getBoundingClientRect();
+  const cw = rect.width;
+  const ch = rect.height;
+
+  const scale = Math.min(cw/100, ch/100);
+  const rendered = 100 * scale;
+  const offsetY = Math.max(0, (ch - rendered)/2);
+
+  letterboxTop.style.height = offsetY + 'px';
+  letterboxBottom.style.height = offsetY + 'px';
+}
+
+/* ---------------------------
+   Theme switching
+--------------------------- */
+document.getElementById('themeSelect').addEventListener('change', e=>{
+  const val = e.target.value;
+  map.eachLayer(l=>{ try{ map.removeLayer(l); }catch{} });
+    if (val === 'color') {
+      window.colorTiles.addTo(map);
+    } else if (val === 'light') {
+      window.lightMinimal.addTo(map);
+    } else if (val === 'dark') {
+      window.darkTiles.addTo(map);
+    } else if (val === 'stadia') {
+      window.stadiaDark.addTo(map);
+    } 
+});
+
+/* ---------------------------
+   Drag utilities
+--------------------------- */
+function makeElementDraggable(el){
+  let dragging=false, startX=0,startY=0,origLeft=0,origTop=0;
+  const threshold=6;
+
+  function onDown(e){
+    if(e.target.classList.contains('delete-btn')) return;
+    dragging=false;
+    startX=e.clientX; startY=e.clientY;
+    const r=el.getBoundingClientRect();
+    origLeft=r.left; origTop=r.top;
+    window.addEventListener('pointermove',onMove);
+    window.addEventListener('pointerup',onUp);
+    e.preventDefault();
+  }
+  function onMove(e){
+    const dx=e.clientX-startX, dy=e.clientY-startY;
+    if(!dragging){
+      if(Math.hypot(dx,dy)>threshold) dragging=true;
+      else return;
+    }
+    const cont=canvasContainer.getBoundingClientRect();
+    let x=origLeft+dx-cont.left;
+    let y=origTop+dy-cont.top;
+    x=Math.max(0,Math.min(x,cont.width-el.offsetWidth));
+    y=Math.max(0,Math.min(y,cont.height-el.offsetHeight));
+    el.style.left=x+'px';
+    el.style.top=y+'px';
+  }
+  function onUp(){
+    window.removeEventListener('pointermove',onMove);
+    window.removeEventListener('pointerup',onUp);
+    dragging=false;
+  }
+  el.addEventListener('pointerdown',onDown);
+}
+
+/* ---------------------------
+   Markers
+--------------------------- */
+function addMarker(symbol, cls){
+  const el=document.createElement('div');
+  el.className='draggable marker '+(cls||'');
+  el.style.left='50%'; el.style.top='50%';
+  el.style.transform='translate(-50%,-50%)';
+  el.innerText=symbol;
+
+  const del=document.createElement('div');
+  del.className='delete-btn';
+  del.innerText='×';
+  del.addEventListener('mousedown',ev=>ev.stopPropagation());
+  del.addEventListener('click',ev=>{ev.stopPropagation();el.remove();});
+  el.appendChild(del);
+
+  canvasContainer.appendChild(el);
+
+  requestAnimationFrame(()=>{
+    el.style.transform='';
+    const r=el.getBoundingClientRect();
+    const c=canvasContainer.getBoundingClientRect();
+    el.style.left=(r.left-c.left)+'px';
+    el.style.top=(r.top-c.top)+'px';
+  });
+
+  makeElementDraggable(el);
+}
+document.getElementById('addHeartMarker').addEventListener('click',()=>addMarker('❤','heart'));
+document.getElementById('addPinMarker').addEventListener('click',()=>addMarker('📍','pin'));
+document.getElementById('addStarMarker').addEventListener('click',()=>addMarker('⭐','star'));
+
+/* ---------------------------
+   Text boxes
+--------------------------- */
+function addTextBox(className){
+  const wrapper=document.createElement('div');
+  wrapper.className='textbox-wrapper';
+  wrapper.style.left='35%';
+  wrapper.style.top='65%';
+  wrapper.style.minWidth='120px';
+
+  const box=document.createElement('div');
+  box.className='textbox '+(className||'');
+  box.contentEditable='true';
+  box.innerText='Your text';
+
+  const handle=document.createElement('div');
+  handle.className='drag-handle';
+  handle.innerText='⋮';
+
+  const del=document.createElement('div');
+  del.className='delete-btn';
+  del.innerText='×';
+  del.addEventListener('mousedown',ev=>ev.stopPropagation());
+  del.addEventListener('click',ev=>{ev.stopPropagation();wrapper.remove();});
+  wrapper.appendChild(handle);
+  wrapper.appendChild(box);
+  wrapper.appendChild(del);
+  canvasContainer.appendChild(wrapper);
+
+  requestAnimationFrame(()=>{
+    const r=wrapper.getBoundingClientRect();
+    const c=canvasContainer.getBoundingClientRect();
+    wrapper.style.left=(r.left-c.left)+'px';
+    wrapper.style.top=(r.top-c.top)+'px';
+  });
+
+  box.style.resize='both';
+  box.style.overflow='auto';
+  box.style.minWidth='80px';
+  box.style.minHeight='28px';
+
+  box.addEventListener('pointerdown',(e)=>{
+    e.stopPropagation();
+    box.focus();
+    const sel=window.getSelection();
+    if(sel){
+      sel.selectAllChildren(box);
+      sel.collapseToEnd();
+    }
+  });
+
+  (function makeDraggableByHandle(wrapperEl, handleEl){
+    if(!handleEl){
+      makeElementDraggable(wrapperEl);
+      return;
+    }
+    let dragging=false;
+    let offsetX=0, offsetY=0;
+
+    handleEl.addEventListener('pointerdown',(ev)=>{
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragging=false;
+      const rect=wrapperEl.getBoundingClientRect();
+      const parentRect=canvasContainer.getBoundingClientRect();
+      offsetX=ev.clientX-rect.left;
+      offsetY=ev.clientY-rect.top;
+      const threshold=4;
+      let startX=ev.clientX, startY=ev.clientY;
+
+      function onMove(e){
+        const dx=e.clientX-startX;
+        const dy=e.clientY-startY;
+        if(!dragging && Math.hypot(dx,dy)<=threshold) return;
+        dragging=true;
+        const parentRect=canvasContainer.getBoundingClientRect();
+        let left=e.clientX-parentRect.left-offsetX;
+        let top=e.clientY-parentRect.top-offsetY;
+        left=Math.max(-wrapperEl.offsetWidth*0.5,Math.min(left,canvasContainer.clientWidth-wrapperEl.offsetWidth*0.5));
+        top=Math.max(-wrapperEl.offsetHeight*0.5,Math.min(top,canvasContainer.clientHeight-wrapperEl.offsetHeight*0.5));
+        wrapperEl.style.left=left+'px';
+        wrapperEl.style.top=top+'px';
+      }
+
+      function onUp(){
+        document.removeEventListener('pointermove',onMove);
+        document.removeEventListener('pointerup',onUp);
+      }
+
+      document.addEventListener('pointermove',onMove);
+      document.addEventListener('pointerup',onUp);
+    });
+  })(wrapper,handle);
+
+  const ro=new ResizeObserver(()=>{
+    wrapper.style.width=box.offsetWidth+'px';
+    wrapper.style.height=box.offsetHeight+'px';
+  });
+  ro.observe(box);
+
+  wrapper.style.width=box.offsetWidth+'px';
+  wrapper.style.height=box.offsetHeight+'px';
+
+  box.addEventListener('mousedown',ev=>ev.stopPropagation());
+
+  return wrapper;
+}
+document.getElementById('addCursiveText').addEventListener('click',()=>addTextBox('cursive'));
+document.getElementById('addVerdanaText').addEventListener('click',()=>addTextBox('verdana'));
+
+/* ---------------------------
+   Export (with per-shape offsets)
+--------------------------- */
+function sizeToPixels(size){
+  switch(size){
+    case '4x6': return { w:1200, h:1800 };
+    case '5x7': return { w:1500, h:2100 };
+    case '8x10': return { w:2400, h:3000 };
+    default: return { w:1200, h:1800 };
+  }
+}
+
+async function exportShape(size){
+  const { w,h } = sizeToPixels(size);
+
+  map.invalidateSize();
+  await new Promise(r=>setTimeout(r,300));
+
+  updateLetterboxes();
+
+  const shape = document.getElementById('borderSelect').value;
+
+  if(shape === 'square'){
+    overlay.setAttribute('preserveAspectRatio','none');
+  } else {
+    overlay.setAttribute('preserveAspectRatio','xMidYMid meet');
+  }
+
+  // --- Per-shape export offsets ---
+  let shapeNode = null;
+  let originalTransform = "";
+
+  if (shape === "circle") {
+    shapeNode = overlay.querySelector("#circleMaskShape");
+  } else if (shape === "heart") {
+    shapeNode = overlay.querySelector("#heartMaskShape");
+  } else if (shape === "square") {
+    shapeNode = overlay.querySelector("#squareMaskShape");
+  }
+
+  // Default offsets (you can adjust these later)
+  const offsets = {
+    heart:  { x: 0,  y: 0 },
+    circle: { x: -8, y: -8 },
+    square: { x: -8,  y: -8 }
+  };
+
+  if (shapeNode) {
+  originalTransform = shapeNode.getAttribute("transform") || "";
+  const { x, y } = offsets[shape];
+
+  // Default scale values (you can adjust later)
+  const scales = {
+    heart: 1.0,
+    circle: 0.85,   // <— shrink circle to 90%
+    square: 0.85
+  };
+
+  const scale = scales[shape];
+
+  // Apply translation + scale around center (50,50)
+  shapeNode.setAttribute(
+    "transform",
+    `translate(${x} ${y}) translate(50 50) scale(${scale}) translate(-50 -50)`
+  );
+}
+
+  // --------------------------------
+
+  const container=document.getElementById('canvasContainer');
+
+  const canvas=await html2canvas(container,{
+    useCORS:true,
+    backgroundColor:'#ffffff',
+    scale:2
+  });
+
+  // Restore original transform
+  if (shapeNode) {
+    shapeNode.setAttribute("transform", originalTransform);
+  }
+
+  const img=canvas.toDataURL('image/png');
+  const { jsPDF } = window.jspdf;
+  const pdf=new jsPDF({ orientation:'portrait', unit:'pt', format:[w,h] });
+  pdf.addImage(img,'PNG',0,0,w,h);
+  pdf.save(`map-${shape}-${size}.pdf`);
+}
+
+document.querySelectorAll('.exportBtn').forEach(btn=>{
+  btn.addEventListener('click',()=>exportShape(btn.dataset.size));
+});
+
+/* ---------------------------
+   Zoom control positioning
+--------------------------- */
+function updateZoomControlsPosition(){
+  const container=canvasContainer.getBoundingClientRect();
+  const zoomEl=document.getElementById('zoomControls');
+  zoomEl.style.left=(container.left-64)+'px';
+  zoomEl.style.top=(container.top+12)+'px';
+}
+window.addEventListener('resize',()=>{
+  updateZoomControlsPosition();
+  updateLetterboxes();
+});
+setTimeout(()=>{ updateZoomControlsPosition(); updateLetterboxes(); },200);
+
+/* ---------------------------
+   Map refresh
+--------------------------- */
+function refreshMapSize(){
+  setTimeout(()=>map.invalidateSize(),200);
+}
+window.addEventListener('resize',refreshMapSize);
+refreshMapSize();
+
+/* ---------------------------
+   Initial sample content
+--------------------------- */
+addMarker('❤','heart');
+addTextBox('cursive');
+
+</script>
+</body>
+</html>
